@@ -23,6 +23,7 @@ defmodule Nebulex.Adapters.ReplicatedBufferRaceTest do
   import Nebulex.CacheCase, only: [safe_stop: 1, with_telemetry_handler: 3]
 
   alias Nebulex.{Adapter, Telemetry}
+  alias Nebulex.Adapters.Replicated.Replicator
   alias Tidefall.HashMap, as: HM
 
   @moduletag capture_log: true
@@ -129,6 +130,26 @@ defmodule Nebulex.Adapters.ReplicatedBufferRaceTest do
 
         assert metadata.kind == :throw
         assert metadata.reason == :buffer_thrown
+      end
+    end
+  end
+
+  describe "replicate_to_peers/4 when a peer inbox is not running" do
+    test "returns :ok and retries the peer instead of raising",
+         %{adapter_meta: adapter_meta} do
+      stopped_inbox_meta = %{adapter_meta | inbox: :"#{adapter_meta.inbox}.Stopped"}
+      stopped = @telemetry_prefix ++ [:replication, :stop]
+      peer = node()
+
+      entries = [
+        {:key, {{:put, [:key, "value", []]}, :remote}, System.system_time()}
+      ]
+
+      with_telemetry_handler __MODULE__, [stopped], fn ->
+        assert Replicator.replicate_to_peers([peer], entries, stopped_inbox_meta, 1) == :ok
+
+        assert_receive {^stopped, _, %{errors: [{{:error, _}, ^peer}]}}, 500
+        assert_receive {^stopped, _, %{errors: [{{:error, _}, ^peer}]}}, 500
       end
     end
   end

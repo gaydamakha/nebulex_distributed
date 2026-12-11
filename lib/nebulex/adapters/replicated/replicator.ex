@@ -121,13 +121,8 @@ defmodule Nebulex.Adapters.Replicated.Replicator do
     metadata = %{adapter_meta: adapter_meta, node: node(), peers: peers}
 
     Telemetry.span(event, metadata, fn ->
-      RPC.multicall(
-        peers,
-        HM,
-        :put_all_newer,
-        [adapter_meta.inbox, entries, adapter_meta.rt_buffer_opts],
-        adapter_meta.replication_timeout
-      )
+      peers
+      |> put_all_newer_on_peers(entries, adapter_meta)
       |> case do
         {_ok, []} = result ->
           {result, Map.put(metadata, :errors, [])}
@@ -135,6 +130,25 @@ defmodule Nebulex.Adapters.Replicated.Replicator do
         {_ok, errors} = result ->
           {result, Map.put(metadata, :errors, errors)}
       end
+    end)
+  end
+
+  # A peer that is shutting down stays in the pg group until its leave
+  # reaches this node, but its inbox may already be stopped, so the write
+  # raises there. `RPC.multicall/5` re-raises remote exceptions; here they
+  # are errors of that peer, so the batch is retried for the failed peers.
+  defp put_all_newer_on_peers(peers, entries, adapter_meta) do
+    peers
+    |> :erpc.multicall(
+      HM,
+      :put_all_newer,
+      [adapter_meta.inbox, entries, adapter_meta.rt_buffer_opts],
+      adapter_meta.replication_timeout
+    )
+    |> Enum.zip(peers)
+    |> Enum.reduce({[], []}, fn
+      {{:ok, result}, peer}, {ok, errors} -> {[{peer, result} | ok], errors}
+      {error, peer}, {ok, errors} -> {ok, [{error, peer} | errors]}
     end)
   end
 end
